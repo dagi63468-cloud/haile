@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Highly">
+<title>Highly</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #020604; color: #00ff88;
+    font-family: ui-monospace, Menlo, monospace; }
+  #rain { position: fixed; inset: 0; width: 100%; height: 100%; opacity: .3; }
+  main { position: relative; height: 100dvh; display: flex; flex-direction: column; gap: 10px;
+    padding: calc(env(safe-area-inset-top) + 10px) 14px calc(env(safe-area-inset-bottom) + 10px); }
+  header { text-align: center; position: relative; }
+  h1 { margin: 0; font-size: 34px; letter-spacing: 6px; }
+  #status { font-size: 12px; }
+  #keyBtn { position: absolute; right: 0; top: 6px; }
+  #log { flex: 1; overflow-y: auto; border: 1px solid #0b5c36; background: #020604e6;
+    padding: 10px; font-size: 14px; line-height: 1.45; }
+  #log p { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #log a { display: inline-block; color: #020604; background: #00ff88; padding: 8px 14px;
+    text-decoration: none; margin-bottom: 8px; }
+  #bars { width: 100%; height: 60px; flex: none; }
+  button, input { font: inherit; color: #00ff88; background: #06130c;
+    border: 1px solid #0b5c36; border-radius: 6px; }
+  button { padding: 6px 12px; }
+  #mic { padding: 16px; font-size: 18px; font-weight: bold; }
+  #mic.on { background: #00ff88; color: #020604; }
+  form { display: flex; gap: 8px; }
+  input { flex: 1; min-width: 0; padding: 12px; font-size: 16px; }
+</style>
+</head>
+<body>
+<canvas id="rain"></canvas>
+<main>
+  <header>
+    <h1>HIGHLY</h1>
+    <div id="status">READY</div>
+    <button id="keyBtn" type="button">KEY</button>
+  </header>
+  <div id="log" aria-live="polite"></div>
+  <canvas id="bars"></canvas>
+  <button id="mic" type="button">TAP TO TALK</button>
+  <form id="form">
+    <input id="text" placeholder="Type or dictate..." autocomplete="off" enterkeyhint="send">
+    <button>SEND</button>
+  </form>
+</main>
+<script>
+const USER = "Beree";
+const MODEL = "gemini-flash-latest";
+const SITES = {
+  youtube: "https://www.youtube.com", tiktok: "https://www.tiktok.com",
+  telegram: "https://web.telegram.org", facebook: "https://www.facebook.com",
+  google: "https://www.google.com", gmail: "https://mail.google.com",
+  github: "https://github.com"
+};
+// How Safari may hear the name. Add what you see in your own messages.
+const WAKE = /^(?:(?:hey|hi|hay|okay|ok)[\s,]+(?:highly|hailey|haile|hayle|hiley|hi lee)|highly(?=[,.!?]|$)|haile)\b[\s,.!?]*/i;
+
+const $ = id => document.getElementById(id);
+const log = $("log"), statusEl = $("status"), mic = $("mic");
+let history = [], mode = "READY", busy = false;
+
+function setMode(m) { mode = m; statusEl.textContent = m; }
+
+function add(text) {
+  const p = document.createElement("p");
+  p.textContent = text;
+  log.appendChild(p);
+  log.scrollTop = log.scrollHeight;
+}
+
+function addLink(label, url) {
+  const a = document.createElement("a");
+  a.href = url; a.target = "_blank"; a.rel = "noopener";
+  a.textContent = label;
+  log.appendChild(a);
+  log.appendChild(document.createElement("br"));
+  log.scrollTop = log.scrollHeight;
+}
+
+function getKey() { try { return localStorage.getItem("highlyKey") || ""; } catch { return memoryKey; } }
+let memoryKey = "";
+function askKey() {
+  const k = prompt("Paste your Gemini API key. It is saved only on this phone. Leave empty to remove it.", "");
+  if (k === null) return;
+  memoryKey = k.trim();
+  try { localStorage.setItem("highlyKey", memoryKey); } catch {}
+  add(memoryKey ? "Key saved." : "Key removed.");
+}
+$("keyBtn").onclick = askKey;
+
+// iPhone only allows speech after a tap, so unlock it on each tap.
+function unlockVoice() {
+  if (window.speechSynthesis && !speechSynthesis.speaking) {
+    speechSynthesis.speak(new SpeechSynthesisUtterance(""));
+  }
+}
+
+function speak(text) {
+  if (!window.speechSynthesis) return setMode("READY");
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text.replace(/[*#`_]/g, ""));
+  u.lang = "en-US";
+  u.onstart = () => setMode("SPEAKING");
+  u.onend = u.onerror = () => setMode("READY");
+  setMode("READY");
+  speechSynthesis.speak(u);
+}
+
+function localCommand(t) {
+  const s = t.toLowerCase().replace(/[.!?]+$/, "").trim();
+  let m = s.match(/^(?:please )?(?:open|launch|start) (.+)$/);
+  if (m) {
+    const key = m[1].replace(/\s/g, "");
+    if (!Object.hasOwn(SITES, key)) return { say: "I can't open " + m[1] + " yet." };
+    return { say: "Tap to open " + m[1] + ".", label: "OPEN " + key.toUpperCase(), url: SITES[key] };
+  }
+  m = s.match(/^(?:search|google)(?: for)? (.+)$/);
+  if (m) return { say: "Tap to see the search results.", label: "SEARCH",
+                  url: "https://www.google.com/search?q=" + encodeURIComponent(m[1]) };
+  if (/\bwhat(?:'s| is|’s)? (?:the )?time\b|\btime is it\b/.test(s))
+    return { say: "It is " + new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) + "." };
+  if (/\bwhat(?:'s| is|’s)? (?:the |today's |today’s )?date\b|\bwhat day is\b/.test(s))
+    return { say: "Today is " + new Date().toLocaleDateString("en-US",
+             { weekday: "long", month: "long", day: "numeric", year: "numeric" }) + "." };
+  return null;
+}
+
+async function askAI(text) {
+  const key = getKey();
+  if (!key) return "I need your Gemini key first. Tap the KEY button.";
+  const contents = [...history, { role: "user", parts: [{ text }] }];
+  try {
+    const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + MODEL + ":generateContent", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: "You are Highly, a voice assistant for " + USER +
+          ". Answer in short, plain spoken English, one to three sentences. Say so when you don't know." }] },
+        contents
+      })
+    });
+    const data = await r.json();
+    if (!r.ok) {
+      add("[AI error " + r.status + "] " + (data.error?.message || ""));
+      return r.status === 429 ? "I've hit the usage limit. Try again later."
+                              : "I couldn't reach my brain. Check your key.";
+    }
+    const reply = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("").trim();
+    if (!reply) return "I got an empty answer. Ask me another way.";
+    history = [...contents, { role: "model", parts: [{ text: reply }] }].slice(-12);
+    return reply;
+  } catch {
+    return "I can't connect. Check your internet.";
+  }
+}
+
+async function handle(raw) {
+  const text = raw.trim().replace(WAKE, "");
+  if (busy || !raw.trim()) return;
+  if (!text) { add("Highly: Yes?"); return speak("Yes?"); }
+  busy = true;
+  add(USER + ": " + text);
+  setMode("THINKING");
+  const cmd = localCommand(text);
+  const reply = cmd ? cmd.say : await askAI(text);
+  add("Highly: " + reply);
+  if (cmd?.url) addLink(cmd.label, cmd.url);
+  busy = false;
+  speak(reply);
+}
+
+$("form").onsubmit = e => {
+  e.preventDefault();
+  unlockVoice();
+  const v = $("text").value;
+  $("text").value = "";
+  handle(v);
+};
+
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null;
+function stopMicUI() {
+  rec = null;
+  mic.classList.remove("on");
+  mic.textContent = "TAP TO TALK";
+  if (mode === "LISTENING") setMode("READY");
+}
+mic.onclick = () => {
+  unlockVoice();
+  if (rec) return rec.stop();
+  if (!Recognition) return add("Voice input isn't available here. Use the mic on your keyboard.");
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  rec = new Recognition();
+  rec.lang = "en-US";
+  rec.onresult = e => handle(e.results[e.results.length - 1][0].transcript);
+  rec.onerror = e => add("[mic: " + e.error + "] You can use the mic on your keyboard instead.");
+  rec.onend = stopMicUI;
+  try {
+    rec.start();
+    mic.classList.add("on");
+    mic.textContent = "LISTENING... TAP TO STOP";
+    setMode("LISTENING");
+  } catch {
+    stopMicUI();
+    add("Couldn't start the mic. Use the mic on your keyboard.");
+  }
+};
+
+// Background code rain and sound bars (the bars are animation, not a real mic meter).
+const rain = $("rain"), bars = $("bars");
+const rx = rain.getContext("2d"), bx = bars.getContext("2d");
+let drops = [];
+function resize() {
+  rain.width = innerWidth; rain.height = innerHeight;
+  bars.width = bars.clientWidth; bars.height = bars.clientHeight;
+  drops = Array.from({ length: Math.ceil(innerWidth / 14) }, () => Math.random() * -50);
+}
+addEventListener("resize", resize);
+resize();
+setInterval(() => {
+  rx.fillStyle = "rgba(2,6,4,.12)";
+  rx.fillRect(0, 0, rain.width, rain.height);
+  rx.fillStyle = "#00ff88";
+  rx.font = "13px monospace";
+  drops.forEach((y, i) => {
+    rx.fillText("01<>{}#$HIGHLY"[Math.random() * 14 | 0], i * 14, y * 14);
+    drops[i] = y * 14 > rain.height && Math.random() > .97 ? 0 : y + 1;
+  });
+  bx.clearRect(0, 0, bars.width, bars.height);
+  bx.fillStyle = "#00ff88";
+  const power = { LISTENING: .7, SPEAKING: 1, THINKING: .3 }[mode] || .08;
+  const w = bars.width / 32;
+  for (let i = 0; i < 32; i++) {
+    const h = 3 + Math.random() * power * (bars.height - 3);
+    bx.fillRect(i * w, bars.height - h, w - 3, h);
+  }
+}, 70);
+
+add('Hello ' + USER + '. Highly is online. Try "open YouTube" or ask me anything.');
+if (!getKey()) add("Tap KEY to add your Gemini key.");
+</script>
+</body>
+</html>
